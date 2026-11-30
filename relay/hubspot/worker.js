@@ -9,6 +9,7 @@
 //
 // 使えるAPI（これ以外は404。HubSpotの任意のAPIを中継することはしない）:
 //   GET  /crm/v3/objects/deals/{取引ID}                      … 取引の読み取り
+//   GET  /crm/v3/pipelines/deals                              … 取引のパイプラインとステージの名前（日本語の表示名）の読み取り
 //   GET  /crm/v3/owners/{担当者ID}                           … 取引の担当者（営業）の名前の読み取り
 //   GET  /crm/v3/objects/companies/{会社ID}                  … 会社の読み取り
 //   GET  /crm/v4/objects/deals/{取引ID}/associations/companies … 取引に紐づく会社のID
@@ -23,6 +24,7 @@ const ROUTES = [
   { method: 'GET', re: /^\/crm\/v3\/objects\/deals\/\d{1,20}$/ },
   { method: 'GET', re: /^\/crm\/v3\/objects\/companies\/\d{1,20}$/ },
   { method: 'GET', re: /^\/crm\/v3\/owners\/\d{1,20}$/ },
+  { method: 'GET', re: /^\/crm\/v3\/pipelines\/deals$/ },
   { method: 'GET', re: /^\/crm\/v4\/objects\/deals\/\d{1,20}\/associations\/companies$/ },
   { method: 'POST', re: /^\/crm\/v3\/objects\/deals\/search$/ },
   { method: 'POST', re: /^\/crm\/v3\/objects\/tickets$/ },
