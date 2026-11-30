@@ -1530,7 +1530,7 @@
     const c = b.company || {};
     const d = b.deal;
     const rows = [
-      ['取引', [d.dealname, d.dealstage && `（ステージ: ${d.dealstage}）`].filter(Boolean).join(' ')],
+      ['取引', [d.dealname, hsStageName(d) && `（ステージ: ${hsStageName(d)}）`].filter(Boolean).join(' ')],
       ['取引の担当営業', b.owner],
       ['取引の説明', hsPlain(d.description)],
       ['会社', c.name], ['電話', c.phone], ['住所', [c.zip, c.state, c.city, c.address, c.address2].filter(Boolean).join(' ')],
@@ -1555,6 +1555,7 @@
     $('btnHsLoad').disabled = true;
     try {
       const b = await hsFetchBundle(dealId, token);
+      await hsLoadStageNames(token);
       srcHsText = hsToSourceText(b);
       if (b.companyId && !$('hsCompanyId').value.trim()) $('hsCompanyId').value = b.companyId;
       // 顧客名(会社名)は、HubSpotの会社名(正式な名前)にそろえる。空のとき・自動で入れたとき・検索のために入れた一部の名前のときだけ。違う名前の手入力は、上書きしない
@@ -1595,7 +1596,25 @@
   // 手入力した取引IDは、上書きしない(自動で入れたIDだけ、顧客名を変えると、探し直す)
   let hsIdAuto = false, hsFoundName = '', hsFindTimer = 0, hsFindSeq = 0;
   const hsFindSay = (msg) => { $('hsFindStatus').textContent = msg; };
-  const hsStageLabel = (d) => d.dealstage ? `（ステージ: ${d.dealstage}）` : '';
+  // ステージの表示名(日本語)。HubSpotのパイプラインの設定から取る。取れないときは、IDのまま出す
+  let hsStageNames = null;   // { 'パイプラインID/ステージID': 名前, 'ステージID': 名前 }
+  async function hsLoadStageNames(token) {
+    if (hsStageNames) return hsStageNames;
+    const names = {};
+    try {
+      const r = await hsRequest('/crm/v3/pipelines/deals', token);
+      if (r.res.ok && r.json && Array.isArray(r.json.results)) {
+        for (const pl of r.json.results) for (const st of (pl.stages || [])) { names[`${pl.id}/${st.id}`] = st.label; if (!names[st.id]) names[st.id] = st.label; }
+        hsStageNames = names;
+      }
+    } catch { /* 取れなければ、IDのまま出す */ }
+    return names;
+  }
+  const hsStageName = (d) => {
+    const n = hsStageNames || {};
+    return (d.dealstage && (n[`${d.pipeline}/${d.dealstage}`] || n[d.dealstage])) || d.dealstage || '';
+  };
+  const hsStageLabel = (d) => hsStageName(d) ? `（ステージ: ${hsStageName(d)}）` : '';
 
   async function hsUseDeal(id) {
     $('hsDealId').value = id;
@@ -1616,8 +1635,9 @@
     try {
       const r = await hsRequest('/crm/v3/objects/deals/search', $('hsToken').value.trim(), {
         method: 'POST',
-        body: JSON.stringify({ query: name, limit: 10, properties: ['dealname', 'dealstage', 'closedate', 'hs_lastmodifieddate'] }),
+        body: JSON.stringify({ query: name, limit: 10, properties: ['dealname', 'dealstage', 'pipeline', 'closedate', 'hs_lastmodifieddate'] }),
       });
+      await hsLoadStageNames($('hsToken').value.trim());
       if (mySeq !== hsFindSeq) return;   // 新しい検索が始まっていたら、捨てる
       if (!r.res.ok) { hsFindSay(hsErrorText('取引の検索', r.res, r.json).replace(/\n/g, ' ')); return; }
       const rows = (r.json && r.json.results) || [];
