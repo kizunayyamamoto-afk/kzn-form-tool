@@ -1487,7 +1487,7 @@
   /* ---------- HubSpotにある情報（取引・会社）を取得して、発注書に反映 ---------- */
   // 取引IDとトークンで、HubSpotから読み取るだけ（書き込みはしない）。読むのは、取引と、取引に紐づく会社だけ（担当者・ノートは読まない）。
   // 取得した内容は画面に表示し、欄にも反映する（手入力欄は上書きしない）
-  let srcHsText = '', hsSalesAuto = false;
+  let srcHsText = '', hsSalesAuto = false, hsClientAuto = false;
   const hsPlain = (html) => {
     if (!html) return '';
     const withBreaks = String(html).replace(/<\s*br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
@@ -1555,9 +1555,24 @@
     $('btnHsLoad').disabled = true;
     try {
       const b = await hsFetchBundle(dealId, token);
-      renderHsInfo(b);
       srcHsText = hsToSourceText(b);
       if (b.companyId && !$('hsCompanyId').value.trim()) $('hsCompanyId').value = b.companyId;
+      // 顧客名(会社名)は、HubSpotの会社名(正式な名前)にそろえる。空のとき・自動で入れたとき・検索のために入れた一部の名前のときだけ。違う名前の手入力は、上書きしない
+      const hsName = b.company && b.company.name ? String(b.company.name).trim() : '';
+      if (hsName) {
+        const cur = $('client').value.trim();
+        const norm = (x) => x.replace(/[\s　]/g, '');
+        if (!cur || norm(hsName).includes(norm(cur)) || hsClientAuto) {
+          if (cur !== hsName) { $('client').value = hsName; values.client = hsName; }
+          hsFoundName = hsName;   // 名前が変わっても、探し直さない
+          hsClientAuto = true;
+          $('clientAuto').textContent = 'HubSpotの会社名';
+          $('clientAuto').classList.remove('hidden');
+        } else {
+          b.warnings.push(`顧客名「${cur}」は、HubSpotの会社名「${hsName}」と違います。必要なら、顧客名を直してください。`);
+        }
+      }
+      renderHsInfo(b);   // 取得内容と、注意(警告)を表示する
       if (b.owner && (!$('sales').value.trim() || hsSalesAuto)) { $('sales').value = b.owner; hsSalesAuto = true; }   // 手入力の担当営業は、上書きしない
       const n = applySourceInfo();
       applyStartUrls();   // サイト・SNSのURLを欄へ
@@ -2464,7 +2479,7 @@
     $('product').addEventListener('change', () => { renderAll(); applyStartUrls(); refreshAll(); });
     $('btnClean').addEventListener('click', () => { if (runClean()) toast('整形しました'); });
     $('btnAnalyze').addEventListener('click', runAnalyze);
-    $('client').addEventListener('input', () => { $('clientAuto').classList.add('hidden'); scheduleHsFind(); });
+    $('client').addEventListener('input', () => { $('clientAuto').classList.add('hidden'); hsClientAuto = false; scheduleHsFind(); });
     $('hsDealId').addEventListener('input', () => { hsIdAuto = false; });
     $('sales').addEventListener('input', () => { hsSalesAuto = false; });
     $('btnHsFind').addEventListener('click', () => hsFindDeals(false));
