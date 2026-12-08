@@ -278,6 +278,21 @@
       </div>
       <div class="card-body">
     <div class="start-block">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button id="btnZraList" type="button" class="btn btn-sm btn-primary">Zoomから商談の要約を自動で取り込む</button>
+        <span id="zraStatus" class="hint" role="status"></span>
+      </div>
+      <div id="zraWrap" class="hidden" style="margin-top:8px">
+        <label for="zraFilter" class="label">商談の絞り込み(顧客名・商談名)</label>
+        <input id="zraFilter" type="text" class="control" style="margin-top:4px" placeholder="入力すると、下の一覧が絞られます">
+        <label for="zraSel" class="label" style="margin-top:8px;display:block">商談(直近30日。新しい順)</label>
+        <select id="zraSel" class="control control-sm" style="max-width:100%;margin-top:4px"></select>
+        <button id="btnZraImport" type="button" class="btn btn-sm btn-primary" style="margin-top:8px">この商談の要約を取り込む</button>
+      </div>
+      <p class="hint" style="margin-top:6px">Zoom Revenue Acceleratorで作られた要約を、中継サーバー経由で読み取ります(読み取りだけ)。取り込むと、そのまま解析して、発注書の欄に入ります。</p>
+    </div>
+
+    <div class="start-block">
       <label for="srcSummary" class="label">Zoom Revenue Acceleratorの要約<span class="pill pill-muted">任意</span></label>
       <p class="hint" style="margin-bottom:8px">Zoom Revenue Accelerator(旧 Zoom IQ)の商談の画面から、AIが作った要約をコピーして、ここに貼ってください。貼り付ける、入力する、または「ファイルを選択」で .txt / .vtt を読み込む(ここにドロップもできる)と、自動で解析して、発注書の欄に入ります。</p>
       <textarea id="srcSummary" rows="6" class="control" placeholder="Zoom Revenue Acceleratorの要約を貼り付け"></textarea>
@@ -1674,6 +1689,120 @@
     hsFindTimer = setTimeout(() => hsFindDeals(true), 900);
   }
 
+  /* ---------- Zoom Revenue Acceleratorの要約を、中継サーバー経由で取得 ---------- */
+  // 中継サーバー(HubSpotと同じURL・合言葉)の /zoom/ に、商談の一覧と要約を頼む。送るのは、日付の範囲と商談IDだけ(発注書の内容は送らない)。
+  // 読み取りだけ。Zoomの鍵は、中継サーバー側にだけある。ボタンを押したときだけ通信する
+  let zraItems = [];
+  const zraSay = (msg) => { $('zraStatus').textContent = msg; };
+  const zraDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  async function zraGet(path) {
+    let res;
+    try {
+      res = await fetch(hsBase() + '/zoom' + path, { headers: { authorization: 'Bearer ' + $('hsToken').value.trim() } });
+    } catch {
+      throw new Error('中継サーバーに接続できませんでした。URLと、中継サーバーのALLOWED_ORIGIN(このページのURL)の設定を確認してください。');
+    }
+    let data = null;
+    try { data = await res.json(); } catch { /* JSONでない応答 */ }
+    if (!res.ok) {
+      const hint = res.status === 401 ? '合言葉(アクセストークン)が違います。'
+        : res.status === 404 ? '中継サーバーが、この操作を許可していません。中継サーバーのプログラム(worker.js)が古い可能性があります。新しい worker.js に更新して、デプロイしてください。'
+        : res.status === 500 ? '中継サーバーに、Zoomの設定(ZOOM_ACCOUNT_ID など)がありません。管理者に伝えてください。'
+        : res.status === 502 ? 'Zoom側で取得できませんでした。Zoomアプリの権限(Revenue Acceleratorの会話の読み取り)と、期間内に商談があるかを確認してください。'
+        : '';
+      throw new Error(`取得に失敗しました（HTTP ${res.status}）。${hint}${res.status === 404 || res.status === 500 ? '' : (data && data.error ? ' ' + data.error : '')}`);
+    }
+    return data;
+  }
+
+  const zraPick = (o, keys) => { for (const k of keys) { if (o && typeof o[k] === 'string' && o[k].trim()) return o[k].trim(); } return ''; };
+  const zraListOf = (data) => {
+    const arr = Array.isArray(data) ? data : (data && (data.conversations || data.items || data.data || data.list)) || [];
+    return arr.map(c => ({
+      id: zraPick(c, ['conversation_id', 'id', 'conversationId']),
+      title: zraPick(c, ['title', 'meeting_topic', 'topic', 'name', 'conversation_title']) || '（題名なし）',
+      at: zraPick(c, ['start_time', 'date_time', 'created_at', 'meeting_start_time', 'start_date_time']),
+    })).filter(c => c.id).sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+  };
+
+  // 返ってきたJSONから、読める文章を取り出す(URL・ID・日時・メール・名前の欄は除く)。項目名はZoom側の仕様で変わるため、文章の値を全部拾う
+  const ZRA_SKIP_KEY_RE = /(url|link|id|uuid|token|email|time|date|at|name|type|status|duration|size|count|lang|locale)$/i;
+  function zraFlatten(node, key = '', out = []) {
+    if (typeof node === 'string') {
+      const t = node.trim();
+      if (t.length >= 6 && !/^https?:\/\//.test(t) && !ZRA_SKIP_KEY_RE.test(key) && !/^[\w\-=+/.:]{20,}$/.test(t)) out.push(t);
+    } else if (Array.isArray(node)) {
+      node.forEach(x => zraFlatten(x, key, out));
+    } else if (node && typeof node === 'object') {
+      for (const [k, v] of Object.entries(node)) zraFlatten(v, k, out);
+    }
+    return out;
+  }
+
+  function zraRenderList() {
+    const q = $('zraFilter').value.trim().toLowerCase();
+    const rows = zraItems.filter(c => !q || c.title.toLowerCase().includes(q));
+    const sel = $('zraSel');
+    sel.textContent = '';
+    rows.forEach(c => {
+      const op = document.createElement('option');
+      op.value = c.id;
+      op.textContent = `${c.at ? c.at.slice(0, 16).replace('T', ' ') + '  ' : ''}${c.title}`;
+      sel.appendChild(op);
+    });
+    $('btnZraImport').disabled = !rows.length;
+    if (!rows.length) zraSay(zraItems.length ? '絞り込みに合う商談がありません。' : '');
+  }
+
+  async function zraLoadList() {
+    if (!hsReady()) { $('hsSettings').open = true; zraSay('中継サーバーのURLと合言葉が未設定です（左カラム「2. HubSpot接続設定」。管理者から配られた「設定済みのリンク」で開いてください）。'); return; }
+    zraSay('Zoomの商談の一覧を取得しています…');
+    $('btnZraList').disabled = true;
+    try {
+      const to = new Date(); const from = new Date(to.getTime() - 30 * 86400000);
+      zraItems = zraListOf(await zraGet(`/conversations?from=${zraDate(from)}&to=${zraDate(to)}`));
+      $('zraWrap').classList.toggle('hidden', !zraItems.length);
+      if (!zraItems.length) { zraSay('直近30日の商談が見つかりませんでした。'); return; }
+      $('zraFilter').value = $('client').value.trim();   // 顧客名が入っていれば、先に絞り込む
+      zraRenderList();
+      if (!$('zraSel').options.length) $('zraFilter').value = '';   // 合うものが無ければ、全部出す
+      zraRenderList();
+      zraSay(`${zraItems.length}件の商談が見つかりました。選んで「この商談の要約を取り込む」を押してください。`);
+    } catch (e) {
+      zraSay(e.message);
+    } finally {
+      $('btnZraList').disabled = false;
+    }
+  }
+
+  async function zraImport() {
+    const id = $('zraSel').value;
+    const item = zraItems.find(c => c.id === id);
+    if (!id) return;
+    zraSay('Zoomから要約を取得しています…');
+    $('btnZraImport').disabled = true;
+    try {
+      const data = await zraGet('/conversations/' + encodeURIComponent(id));
+      const lines = uniq(zraFlatten({ detail: data.detail, analysis: data.analysis }));
+      if (!lines.length) { zraSay('要約の文章が見つかりませんでした。Zoom側で、まだ解析が終わっていない可能性があります。しばらくしてから、もう一度お試しください。'); return; }
+      const box = $('srcSummary');
+      box.value = lines.join('\n');
+      box.dispatchEvent(new Event('paste', { bubbles: true }));   // 貼り付けと同じ。そのまま解析して、発注書に反映する
+      const c = calendarClient((item && item.title) || zraPick(data.detail || {}, ['title', 'meeting_topic', 'topic', 'name']));
+      if (c && !$('client').value.trim()) {
+        $('client').value = c;
+        $('clientAuto').textContent = 'Zoomの商談名から入力・要確認';
+        $('clientAuto').classList.remove('hidden');
+      }
+      zraSay(`「${(item && item.title) || '商談'}」の要約を取り込みました(${lines.length}行)。内容を確認してください。` + (data.analysisError ? '（内容分析は取得できず、詳細だけです）' : ''));
+    } catch (e) {
+      zraSay(e.message);
+    } finally {
+      $('btnZraImport').disabled = false;
+    }
+  }
+
   async function sendToHubSpot() {
     showApiError('');
     showApiResult('');
@@ -2503,6 +2632,9 @@
     $('hsDealId').addEventListener('input', () => { hsIdAuto = false; });
     $('sales').addEventListener('input', () => { hsSalesAuto = false; });
     $('btnHsFind').addEventListener('click', () => hsFindDeals(false));
+    $('btnZraList').addEventListener('click', zraLoadList);
+    $('btnZraImport').addEventListener('click', zraImport);
+    $('zraFilter').addEventListener('input', zraRenderList);
     $('btnHsPick').addEventListener('click', () => { const v = $('hsCand').value; if (v) { hsFindSay('取引を選びました。'); hsUseDeal(v); } });
     $('btnCopyConfirm').addEventListener('click', async () => {
       reviewed = true;
