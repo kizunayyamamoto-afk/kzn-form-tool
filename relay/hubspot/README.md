@@ -74,3 +74,10 @@ curl -H "Authorization: Bearer <合言葉>" \
 ## セキュリティ
 - 合言葉と、HubSpotのトークンは、人に渡さない・Gitに書かない・チャットに貼らない。漏れたときは、Cloudflareの画面で値を変え、HubSpotのトークンも再発行してください。
 - 中継サーバーが返す内容には、お客様の情報が含まれます。ツールを開く人を、社内に限ってください。
+
+## Zoom Revenue Acceleratorの要約を自動で取る(任意)
+この中継サーバーは、Zoomの商談の一覧と要約も、読み取りだけで中継できます(`/zoom/conversations`、`/zoom/conversations/{ID}`)。使うときだけ、Zoomの設定を足します。
+1. Zoom Marketplaceで、Server-to-Server OAuth アプリを作り、Revenue Acceleratorの会話の読み取り権限(`zra:` や `iq_conversation` の付くもの。読み取りだけ)を足して、Activateする。
+2. Cloudflareの Worker の「設定」→「変数とシークレット」に、シークレットとして `ZOOM_ACCOUNT_ID` / `ZOOM_CLIENT_ID` / `ZOOM_CLIENT_SECRET` を登録し、最新の `worker.js` を「Deploy」する。
+3. Zoomの設定が無いときは、`/zoom/` が500を返します(HubSpotの機能は、そのまま動きます)。
+4. 管理者の権限で読むため、すべての営業の商談が一覧に出ます。リンクは、社内の人にだけ渡してください。

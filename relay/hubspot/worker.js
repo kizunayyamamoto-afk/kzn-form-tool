@@ -5,6 +5,7 @@
 // 環境変数（シークレット）:
 //   HUBSPOT_TOKEN  : HubSpotのPrivate Appのアクセストークン（pat-…）
 //   RELAY_TOKEN    : ツールが送る合言葉（自分で決めた長いランダム文字列）
+//   ZOOM_ACCOUNT_ID / ZOOM_CLIENT_ID / ZOOM_CLIENT_SECRET : （Zoomの要約を自動で取るときだけ）Zoom の Server-to-Server OAuth アプリの値
 //   ALLOWED_ORIGIN : ツールを開くURLの元（例: https://kizunayyamamoto-afk.github.io。末尾の / なし）
 //
 // 使えるAPI（これ以外は404。HubSpotの任意のAPIを中継することはしない）:
@@ -15,6 +16,8 @@
 //   GET  /crm/v4/objects/deals/{取引ID}/associations/companies … 取引に紐づく会社のID
 //   POST /crm/v3/objects/deals/search                        … 取引を、顧客名で探す（読み取りだけ。検索語・件数・返すプロパティを制限）
 //   POST /crm/v3/objects/tickets                              … チケットの新規作成（取引・会社への紐づけつき）
+//   GET  /zoom/conversations?from=YYYY-MM-DD&to=YYYY-MM-DD    … Zoom Revenue Accelerator の商談(会話)の一覧（読み取りだけ）
+//   GET  /zoom/conversations/{ID}                            … 1件の詳細と、内容分析（要約）の読み取り
 //   POST /crm/v3/objects/notes                                … メモ(ノート)の新規作成（チケット・取引・会社への紐づけつき）
 
 'use strict';
@@ -105,6 +108,72 @@ function validateSearchBody(b) {
   return '';
 }
 
+/* ---------- Zoom Revenue Accelerator（要約の自動取得。読み取りだけ） ---------- */
+const ZOOM_API = 'https://api.zoom.us/v2';
+const ZOOM_TOKEN_URL = 'https://zoom.us/oauth/token';
+const ZOOM_ID_RE = /^[A-Za-z0-9_\-=+]{6,200}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+let cachedZoomToken = null;   // { value, expiresAt }
+
+async function zoomToken(env) {
+  if (cachedZoomToken && cachedZoomToken.expiresAt > Date.now() + 60000) return cachedZoomToken.value;
+  const basic = btoa(`${env.ZOOM_CLIENT_ID}:${env.ZOOM_CLIENT_SECRET}`);
+  const res = await fetch(`${ZOOM_TOKEN_URL}?grant_type=account_credentials&account_id=${encodeURIComponent(env.ZOOM_ACCOUNT_ID)}`, {
+    method: 'POST',
+    headers: { authorization: `Basic ${basic}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) {
+    const err = new Error('Zoomの認証に失敗しました。アカウントID・クライアントID・シークレットを確認してください。');
+    err.status = 502;
+    throw err;
+  }
+  cachedZoomToken = { value: data.access_token, expiresAt: Date.now() + (Number(data.expires_in) || 3600) * 1000 };
+  return cachedZoomToken.value;
+}
+
+async function zoomGet(env, path) {
+  const token = await zoomToken(env);
+  const res = await fetch(`${ZOOM_API}${path}`, { headers: { authorization: `Bearer ${token}` } });
+  const data = await res.json().catch(() => null);
+  return { ok: res.ok, status: res.status, data };
+}
+
+// /zoom/... の処理。GETだけ。Zoomの任意のAPIは中継しない
+async function handleZoom(request, env, url, cors) {
+  if (request.method !== 'GET') return json({ error: '許可していない操作です。' }, 404, cors);
+  if (!env.ZOOM_ACCOUNT_ID || !env.ZOOM_CLIENT_ID || !env.ZOOM_CLIENT_SECRET) {
+    return json({ error: '中継サーバーにZoomの設定がありません。' }, 500, cors);
+  }
+  try {
+    if (url.pathname === '/zoom/conversations') {
+      const from = url.searchParams.get('from') || '';
+      const to = url.searchParams.get('to') || '';
+      if (!DATE_RE.test(from) || !DATE_RE.test(to)) return json({ error: 'from / to は YYYY-MM-DD で指定してください。' }, 400, cors);
+      const r = await zoomGet(env, `/zra/conversations?from=${from}&to=${to}&page_size=50`);
+      return json(r.ok ? r.data : { error: 'Zoomから一覧を取得できませんでした。', zoomStatus: r.status, zoom: r.data }, r.ok ? 200 : 502, cors);
+    }
+    const m = url.pathname.match(/^\/zoom\/conversations\/([^/]+)$/);
+    if (m) {
+      const id = decodeURIComponent(m[1]);
+      if (!ZOOM_ID_RE.test(id)) return json({ error: 'IDの形式が正しくありません。' }, 400, cors);
+      const enc = encodeURIComponent(id);
+      const detail = await zoomGet(env, `/zra/conversations/${enc}`);
+      if (!detail.ok) return json({ error: 'Zoomから商談の詳細を取得できませんでした。', zoomStatus: detail.status, zoom: detail.data }, 502, cors);
+      // 要約は内容分析（smartChapters）に入る。取れなくても、詳細だけ返す
+      const analysis = await zoomGet(env, `/zra/conversations/${enc}/content_analysis?analysis_type=smartChapters`);
+      return json({
+        detail: detail.data,
+        analysis: analysis.ok ? analysis.data : null,
+        analysisError: analysis.ok ? null : { zoomStatus: analysis.status, zoom: analysis.data },
+      }, 200, cors);
+    }
+    return json({ error: '許可していない操作です。' }, 404, cors);
+  } catch (e) {
+    return json({ error: e && e.message ? e.message : '中継サーバーでエラーが起きました。' }, (e && e.status) || 500, cors);
+  }
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get('origin') || '';
@@ -121,9 +190,9 @@ export default {
     if (!env.RELAY_TOKEN || !safeEqual(auth, `Bearer ${env.RELAY_TOKEN}`)) {
       return json({ error: '合言葉（アクセストークン）が違います。' }, 401, cors);
     }
-    if (!env.HUBSPOT_TOKEN) return json({ error: '中継サーバーにHubSpotのトークンが設定されていません。' }, 500, cors);
-
     const url = new URL(request.url);
+    if (url.pathname.startsWith('/zoom/')) return handleZoom(request, env, url, cors);
+    if (!env.HUBSPOT_TOKEN) return json({ error: '中継サーバーにHubSpotのトークンが設定されていません。' }, 500, cors);
     const route = ROUTES.find(r => r.method === request.method && r.re.test(url.pathname));
     if (!route) return json({ error: '許可していない操作です。' }, 404, cors);
     if (request.method === 'GET' && !QUERY_RE.test(url.search.replace(/^\?/, ''))) return json({ error: 'クエリの形式が正しくありません。' }, 400, cors);
