@@ -1696,6 +1696,14 @@
   const zraSay = (msg) => { $('zraStatus').textContent = msg; };
   const zraDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+  // Zoomが返した原因(コード・メッセージ)を、画面に出す。権限不足のときに、足りない権限名が分かる
+  function zraWhy(d) {
+    const z = d && (d.zoom || (d.analysisError && d.analysisError.zoom));
+    if (!z || typeof z !== 'object') return '';
+    const msg = typeof z.message === 'string' ? z.message : '';
+    return msg ? ` [Zoomの応答${z.code ? ' ' + z.code : ''}: ${msg.slice(0, 300)}]` : '';
+  }
+
   async function zraGet(path) {
     let res;
     try {
@@ -1711,7 +1719,7 @@
         : res.status === 500 ? '中継サーバーに、Zoomの設定(ZOOM_ACCOUNT_ID など)がありません。管理者に伝えてください。'
         : res.status === 502 ? 'Zoom側で取得できませんでした。Zoomアプリの権限(Revenue Acceleratorの会話の読み取り)と、期間内に商談があるかを確認してください。'
         : '';
-      throw new Error(`取得に失敗しました（HTTP ${res.status}）。${hint}${res.status === 404 || res.status === 500 ? '' : (data && data.error ? ' ' + data.error : '')}`);
+      throw new Error(`取得に失敗しました（HTTP ${res.status}）。${hint}${res.status === 404 || res.status === 500 ? '' : (data && data.error ? ' ' + data.error : '')}${zraWhy(data)}`);
     }
     return data;
   }
@@ -1795,7 +1803,7 @@
         $('clientAuto').textContent = 'Zoomの商談名から入力・要確認';
         $('clientAuto').classList.remove('hidden');
       }
-      zraSay(`「${(item && item.title) || '商談'}」の要約を取り込みました(${lines.length}行)。内容を確認してください。` + (data.analysisError ? '（内容分析は取得できず、詳細だけです）' : ''));
+      zraSay(`「${(item && item.title) || '商談'}」の要約を取り込みました(${lines.length}行)。内容を確認してください。` + (data.analysisError ? '（内容分析は取得できず、詳細だけです）' + zraWhy(data) : ''));
     } catch (e) {
       zraSay(e.message);
     } finally {
