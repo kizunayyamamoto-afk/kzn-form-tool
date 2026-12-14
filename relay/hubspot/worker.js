@@ -117,14 +117,18 @@ let cachedZoomToken = null;   // { value, expiresAt }
 
 async function zoomToken(env) {
   if (cachedZoomToken && cachedZoomToken.expiresAt > Date.now() + 60000) return cachedZoomToken.value;
-  const basic = btoa(`${env.ZOOM_CLIENT_ID}:${env.ZOOM_CLIENT_SECRET}`);
-  const res = await fetch(`${ZOOM_TOKEN_URL}?grant_type=account_credentials&account_id=${encodeURIComponent(env.ZOOM_ACCOUNT_ID)}`, {
+  // 貼り付けたときに混ざる前後の空白・改行を除く
+  const accountId = String(env.ZOOM_ACCOUNT_ID).trim();
+  const basic = btoa(`${String(env.ZOOM_CLIENT_ID).trim()}:${String(env.ZOOM_CLIENT_SECRET).trim()}`);
+  const res = await fetch(`${ZOOM_TOKEN_URL}?grant_type=account_credentials&account_id=${encodeURIComponent(accountId)}`, {
     method: 'POST',
     headers: { authorization: `Basic ${basic}` },
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.access_token) {
-    const err = new Error('Zoomの認証に失敗しました。アカウントID・クライアントID・シークレットを確認してください。');
+    // Zoomが返した理由(error / reason)を添える。鍵の値は含まれない
+    const why = [data && data.error, data && data.reason].filter(x => typeof x === 'string' && x).join(' / ').slice(0, 200);
+    const err = new Error('Zoomの認証に失敗しました。アカウントID・クライアントID・シークレットを確認してください。' + (why ? ` [Zoomの応答 HTTP ${res.status}: ${why}]` : ` [Zoomの応答 HTTP ${res.status}]`));
     err.status = 502;
     throw err;
   }
