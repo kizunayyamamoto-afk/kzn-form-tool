@@ -1764,7 +1764,16 @@
   }
 
   async function zraLoadList() {
-    if (!hsReady()) { $('hsSettings').open = true; zraSay('中継サーバーのURLと合言葉が未設定です（左カラム「2. HubSpot接続設定」。管理者から配られた「設定済みのリンク」で開いてください）。'); return; }
+    if (!hsReady()) {
+      // 合言葉が空のとき: 設定欄を開き、合言葉の欄へ移動して、目立つ形で知らせる(何も起きないように見えないように)
+      $('hsSettings').open = true;
+      zraSay('合言葉が未入力です。開いた設定欄の「合言葉」を入れてから、もう一度押してください(管理者から配られた「設定済みのリンク」で開くと、入力は不要です)。');
+      $('zraStatus').style.color = '#b91c1c';
+      toast('合言葉が未入力です。設定欄に入れてください', false);
+      try { $('hsToken').scrollIntoView({ block: 'center' }); $('hsToken').focus(); } catch { /* 移動できない環境は無視 */ }
+      return;
+    }
+    $('zraStatus').style.color = '';
     zraSay('Zoomの商談の一覧を取得しています…');
     $('btnZraList').disabled = true;
     try {
