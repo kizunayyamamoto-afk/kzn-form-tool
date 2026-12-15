@@ -111,7 +111,8 @@ function validateSearchBody(b) {
 /* ---------- Zoom Revenue Accelerator（要約の自動取得。読み取りだけ） ---------- */
 const ZOOM_API = 'https://api.zoom.us/v2';
 const ZOOM_TOKEN_URL = 'https://zoom.us/oauth/token';
-const ZOOM_ID_RE = /^[A-Za-z0-9_\-=+]{6,200}$/;
+// 商談のID。Zoomのものは、/ . : などを含む場合がある。空白・制御文字・「..」は通さない(パスは、必ず encodeURIComponent で送る)
+const ZOOM_ID_RE = /^[\x21-\x7E]{6,200}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 let cachedZoomToken = null;   // { value, expiresAt }
 
@@ -163,8 +164,10 @@ async function handleZoom(request, env, url, cors) {
     const m = url.pathname.match(/^\/zoom\/conversations\/([^/]+)$/);
     if (m) {
       const id = decodeURIComponent(m[1]);
-      if (!ZOOM_ID_RE.test(id)) return json({ error: 'IDの形式が正しくありません。' }, 400, cors);
-      const enc = encodeURIComponent(id);
+      if (!ZOOM_ID_RE.test(id) || id.includes('..')) return json({ error: 'IDの形式が正しくありません。' }, 400, cors);
+      // Zoomの仕様: IDが「/」で始まる、または「//」を含むときは、二重にエンコードする
+      let enc = encodeURIComponent(id);
+      if (id.startsWith('/') || id.includes('//')) enc = encodeURIComponent(enc);
       const detail = await zoomGet(env, `/zra/conversations/${enc}`);
       if (!detail.ok) return json({ error: 'Zoomから商談の詳細を取得できませんでした。', zoomStatus: detail.status, zoom: detail.data }, 502, cors);
       // 要約は内容分析（smartChapters）に入る。取れなくても、詳細だけ返す
