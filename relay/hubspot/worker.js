@@ -138,10 +138,15 @@ async function zoomToken(env) {
 }
 
 async function zoomGet(env, path) {
-  const token = await zoomToken(env);
-  const res = await fetch(`${ZOOM_API}${path}`, { headers: { authorization: `Bearer ${token}` } });
-  const data = await res.json().catch(() => null);
-  return { ok: res.ok, status: res.status, data };
+  // 権限(scope)を足した直後は、保存してあるトークンに、新しい権限が入っていない。権限エラー(4700)・無効なトークン(401)のときは、トークンを取り直して、1回だけやり直す
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const token = await zoomToken(env);
+    const res = await fetch(`${ZOOM_API}${path}`, { headers: { authorization: `Bearer ${token}` } });
+    const data = await res.json().catch(() => null);
+    const stale = res.status === 401 || (data && data.code === 4700);
+    if (stale && attempt === 0) { cachedZoomToken = null; continue; }
+    return { ok: res.ok, status: res.status, data };
+  }
 }
 
 // /zoom/... の処理。GETだけ。Zoomの任意のAPIは中継しない
