@@ -1711,6 +1711,7 @@
     const z = d.zoom || (ae && ae.zoom);
     const code = z && typeof z === 'object' && z.code ? ' ' + z.code : '';
     const msg = z && typeof z === 'object' && typeof z.message === 'string' ? z.message.slice(0, 300) : '';
+    if (z && typeof z === 'object' && Number(z.code) === 5004) return ' [Zoomの解析待ち: この商談は、Zoom側の解析がまだ終わっていません。しばらく(数十分〜数時間)待つか、前日以前の商談で、お試しください]';
     if (!status && !msg) return '';
     return ` [Zoomの応答 HTTP ${status || '?'}${code}${msg ? ': ' + msg : '(本文なし)'}]`;
   }
