@@ -1713,7 +1713,7 @@
     const msg = z && typeof z === 'object' && typeof z.message === 'string' ? z.message.slice(0, 300) : '';
     if (z && typeof z === 'object' && Number(z.code) === 5004) return ' [Zoomの解析待ち: この商談は、Zoom側の解析がまだ終わっていません。しばらく(数十分〜数時間)待つか、前日以前の商談で、お試しください]';
     if (!status && !msg) return '';
-    return ` [Zoomの応答 HTTP ${status || '?'}${code}${msg ? ': ' + msg : '(本文なし)'}]`;
+    return ` [Zoomの応答 HTTP ${status || '?'}${code}${msg ? ': ' + msg : '(本文なし)'}${d.idInfo ? ' / ID: ' + String(d.idInfo).slice(0, 60) : ''}]`;
   }
 
   // 診断: 直近の商談(最大20件)で、詳細と内容分析の取得を試し、どこで・なぜ失敗するかを一覧にする(読み取りだけ。要約の中身は出さない)

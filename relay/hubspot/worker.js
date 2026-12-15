@@ -142,7 +142,11 @@ async function zoomGet(env, path) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const token = await zoomToken(env);
     const res = await fetch(`${ZOOM_API}${path}`, { headers: { authorization: `Bearer ${token}` } });
-    const data = await res.json().catch(() => null);
+    // JSONでない応答(空・文章)も、原因が分かるように、先頭だけ残す
+    const raw = await res.text().catch(() => '');
+    let data = null;
+    try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+    if (data === null && !res.ok) data = { message: raw ? raw.slice(0, 200) : '(空の応答)' };
     const stale = res.status === 401 || (data && data.code === 4700);
     if (stale && attempt === 0) { cachedZoomToken = null; continue; }
     return { ok: res.ok, status: res.status, data };
@@ -177,8 +181,18 @@ async function handleZoom(request, env, url, cors) {
       // Zoomの仕様: IDが「/」で始まる、または「//」を含むときは、二重にエンコードする
       let enc = encodeURIComponent(id);
       if (id.startsWith('/') || id.includes('//')) enc = encodeURIComponent(enc);
-      const detail = await zoomGet(env, `/zra/conversations/${enc}`);
-      if (!detail.ok) return json({ error: 'Zoomから商談の詳細を取得できませんでした。', zoomStatus: detail.status, zoom: detail.data }, 502, cors);
+      let detail = await zoomGet(env, `/zra/conversations/${enc}`);
+      // 記号を含むIDは、エンコードの仕方で通らないことがある。400・404のときは、もう一方のエンコード(二重)で、1回だけやり直す
+      const enc2 = encodeURIComponent(encodeURIComponent(id));
+      if (!detail.ok && (detail.status === 400 || detail.status === 404) && enc2 !== enc) {
+        const retry = await zoomGet(env, `/zra/conversations/${enc2}`);
+        if (retry.ok) { detail = retry; enc = enc2; }
+      }
+      if (!detail.ok) {
+        // IDの中身は返さず、形の特徴だけ添える(原因の切り分け用)
+        const idInfo = `長さ${id.length}${id.includes('/') ? '・/あり' : ''}${id.includes('+') ? '・+あり' : ''}${id.includes('=') ? '・=あり' : ''}${/[^\x21-\x7E]/.test(id) ? '・非ASCIIあり' : ''}`;
+        return json({ error: 'Zoomから商談の詳細を取得できませんでした。', zoomStatus: detail.status, zoom: detail.data, idInfo }, 502, cors);
+      }
       // 要約は内容分析（smartChapters）に入る。取れなくても、詳細だけ返す
       const analysis = await zoomGet(env, `/zra/conversations/${enc}/content_analysis?analysis_type=smartChapters`);
       return json({
