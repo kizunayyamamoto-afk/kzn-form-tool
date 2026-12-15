@@ -1330,6 +1330,7 @@
 
   function refreshAll() {
     if (typeof scheduleHsFind === 'function') scheduleHsFind();
+    if (typeof scheduleZraFind === 'function') scheduleZraFind();
     const reqMap = new Map(requiredList().map(r => [r.id, r]));
     for (const [id, e] of Object.entries(els)) {
       const r = reqMap.get(id);
@@ -1692,7 +1693,11 @@
   /* ---------- Zoom Revenue Acceleratorの要約を、中継サーバー経由で取得 ---------- */
   // 中継サーバー(HubSpotと同じURL・合言葉)の /zoom/ に、商談の一覧と要約を頼む。送るのは、日付の範囲と商談IDだけ(発注書の内容は送らない)。
   // 読み取りだけ。Zoomの鍵は、中継サーバー側にだけある。ボタンを押したときだけ通信する
-  let zraItems = [];
+  let zraItems = [], zraLoaded = false, zraAutoKey = '', zraAutoText = '', zraFindTimer = 0;
+  // 顧客名の比較用: 会社の種類・敬称・記号・空白を除いて、小文字にする(「株式会社○○」と「○○様」を同じに扱う)
+  const zraNorm = (v) => String(v || '').normalize('NFKC').toLowerCase()
+    .replace(/株式会社|有限会社|合同会社|\(株\)|\(有\)|様|御中/g, '')
+    .replace(/[\s・,、.。\-_/\\【】\[\]()「」『』]/g, '');
   const zraSay = (msg) => { $('zraStatus').textContent = msg; };
   const zraDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -1749,8 +1754,8 @@
   }
 
   function zraRenderList() {
-    const q = $('zraFilter').value.trim().toLowerCase();
-    const rows = zraItems.filter(c => !q || c.title.toLowerCase().includes(q));
+    const q = zraNorm($('zraFilter').value);
+    const rows = zraItems.filter(c => !q || zraNorm(c.title).includes(q));
     const sel = $('zraSel');
     sel.textContent = '';
     rows.forEach(c => {
@@ -1764,6 +1769,31 @@
   }
 
   const ZRA_WINDOWS = 3;   // 30日 × 3回 = 直近90日
+
+  // 直近90日の商談の一覧を取る。取れたら、並べ替えて返す(ボタンと、顧客名からの自動検索で、共通)
+  async function zraFetchItems() {
+    // Zoomの一覧は期間が長いと受け付けない場合があるため、30日ずつ3回に分けて取り、続きがあれば(next_page_token)たどる
+    const now = Date.now();
+    const all = new Map();
+    for (let w = 0; w < ZRA_WINDOWS; w++) {
+      const to = new Date(now - w * 30 * 86400000); const from = new Date(now - (w + 1) * 30 * 86400000);
+      let token = '';
+      for (let pg = 0; pg < 5; pg++) {
+        let data;
+        try {
+          data = await zraGet(`/conversations?from=${zraDate(from)}&to=${zraDate(to)}${token ? '&next_page_token=' + encodeURIComponent(token) : ''}`);
+        } catch (e) {
+          if (!all.size && w === 0 && pg === 0) throw e;   // 最初から失敗なら、そのまま案内する
+          data = null;                                       // 途中の失敗は、取れた分だけで続ける
+        }
+        if (!data) break;
+        zraListOf(data).forEach(c => all.set(c.id, c));
+        token = (data && typeof data.next_page_token === 'string') ? data.next_page_token : '';
+        if (!token) break;
+      }
+    }
+    return [...all.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+  }
 
   async function zraLoadList() {
     if (!hsReady()) {
@@ -1779,27 +1809,8 @@
     zraSay('Zoomの商談の一覧を取得しています…');
     $('btnZraList').disabled = true;
     try {
-      // 直近90日。Zoomの一覧は期間が長いと受け付けない場合があるため、30日ずつ3回に分けて取り、続きがあれば(next_page_token)たどる
-      const now = Date.now();
-      const all = new Map();
-      for (let w = 0; w < ZRA_WINDOWS; w++) {
-        const to = new Date(now - w * 30 * 86400000); const from = new Date(now - (w + 1) * 30 * 86400000);
-        let token = '';
-        for (let pg = 0; pg < 5; pg++) {
-          let data;
-          try {
-            data = await zraGet(`/conversations?from=${zraDate(from)}&to=${zraDate(to)}${token ? '&next_page_token=' + encodeURIComponent(token) : ''}`);
-          } catch (e) {
-            if (!all.size && w === 0 && pg === 0) throw e;   // 最初から失敗なら、そのまま案内する
-            data = null;                                       // 途中の失敗は、取れた分だけで続ける
-          }
-          if (!data) break;
-          zraListOf(data).forEach(c => all.set(c.id, c));
-          token = (data && typeof data.next_page_token === 'string') ? data.next_page_token : '';
-          if (!token) break;
-        }
-      }
-      zraItems = [...all.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+      zraItems = await zraFetchItems();
+      zraLoaded = true;
       $('zraWrap').classList.toggle('hidden', !zraItems.length);
       if (!zraItems.length) { zraSay('直近90日の商談が見つかりませんでした。'); return; }
       $('zraFilter').value = $('client').value.trim();   // 顧客名が入っていれば、先に絞り込む
@@ -1811,6 +1822,39 @@
       zraSay(e.message);
     } finally {
       $('btnZraList').disabled = false;
+    }
+  }
+
+  // 顧客名を入れると、合うZoomの商談を探し、1件なら要約を自動で取り込む(複数なら、候補を出して選んでもらう)
+  const zraAutoKeyOf = () => zraNorm($('client').value);
+  function scheduleZraFind() {
+    clearTimeout(zraFindTimer);
+    const key = zraAutoKeyOf();
+    if (key.length < 2 || key === zraAutoKey || !hsReady()) return;
+    const box = $('srcSummary').value.trim();
+    if (box && box !== zraAutoText) return;   // 手で貼った・入れた要約は、上書きしない
+    zraFindTimer = setTimeout(() => zraFindByClient(key), 1200);
+  }
+
+  async function zraFindByClient(key) {
+    zraAutoKey = key;   // 同じ名前では、続けて探さない(失敗しても、繰り返さない)
+    const name = $('client').value.trim();
+    try {
+      if (!zraLoaded) {
+        zraSay('顧客名に合うZoomの商談を探しています…');
+        zraItems = await zraFetchItems();
+        zraLoaded = true;
+      }
+      $('zraWrap').classList.toggle('hidden', !zraItems.length);
+      $('zraFilter').value = name;
+      zraRenderList();
+      const hits = zraItems.filter(c => zraNorm(c.title).includes(key));
+      if (!hits.length) { zraSay(`「${name}」に合うZoomの商談は、直近90日に見つかりませんでした。`); return; }
+      if (hits.length > 1) { $('zraSel').value = hits[0].id; zraSay(`「${name}」に合う商談が${hits.length}件あります。下の一覧から選んで、「この商談の要約を取り込む」を押してください。`); return; }
+      $('zraSel').value = hits[0].id;
+      await zraImport();
+    } catch (e) {
+      zraSay(e.message);
     }
   }
 
@@ -1826,6 +1870,7 @@
       if (!lines.length) { zraSay('要約の文章が見つかりませんでした。Zoom側で、まだ解析が終わっていない可能性があります。しばらくしてから、もう一度お試しください。'); return; }
       const box = $('srcSummary');
       box.value = lines.join('\n');
+      zraAutoText = box.value.trim();   // ツールが入れた文章。顧客名を変えたときは、これだけ入れ替える
       box.dispatchEvent(new Event('paste', { bubbles: true }));   // 貼り付けと同じ。そのまま解析して、発注書に反映する
       const c = calendarClient((item && item.title) || zraPick(data.detail || {}, ['title', 'meeting_topic', 'topic', 'name']));
       if (c && !$('client').value.trim()) {
@@ -2666,7 +2711,7 @@
     $('product').addEventListener('change', () => { renderAll(); applyStartUrls(); refreshAll(); });
     $('btnClean').addEventListener('click', () => { if (runClean()) toast('整形しました'); });
     $('btnAnalyze').addEventListener('click', runAnalyze);
-    $('client').addEventListener('input', () => { $('clientAuto').classList.add('hidden'); hsClientAuto = false; scheduleHsFind(); });
+    $('client').addEventListener('input', () => { $('clientAuto').classList.add('hidden'); hsClientAuto = false; scheduleHsFind(); scheduleZraFind(); });
     $('hsDealId').addEventListener('input', () => { hsIdAuto = false; });
     $('sales').addEventListener('input', () => { hsSalesAuto = false; });
     $('btnHsFind').addEventListener('click', () => hsFindDeals(false));
