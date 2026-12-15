@@ -162,7 +162,7 @@ async function handleZoom(request, env, url, cors) {
       if (!DATE_RE.test(from) || !DATE_RE.test(to)) return json({ error: 'from / to は YYYY-MM-DD で指定してください。' }, 400, cors);
       // 続きのページ(next_page_token)。形式を検証した値だけ通す
       const npt = url.searchParams.get('next_page_token') || '';
-      if (npt && !/^[A-Za-z0-9_\-=+/.]{1,500}$/.test(npt)) return json({ error: 'next_page_token の形式が正しくありません。' }, 400, cors);
+      if (npt && !/^[^\s\u0000-\u001F\u007F]{1,500}$/u.test(npt)) return json({ error: 'next_page_token の形式が正しくありません。' }, 400, cors);
       const r = await zoomGet(env, `/zra/conversations?from=${from}&to=${to}&page_size=50${npt ? '&next_page_token=' + encodeURIComponent(npt) : ''}`);
       return json(r.ok ? r.data : { error: 'Zoomから一覧を取得できませんでした。', zoomStatus: r.status, zoom: r.data }, r.ok ? 200 : 502, cors);
     }

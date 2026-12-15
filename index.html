@@ -280,7 +280,7 @@
     <div class="start-block">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <button id="btnZraList" type="button" class="btn btn-sm btn-primary">Zoomから商談の要約を自動で取り込む</button>
-        <span id="zraStatus" class="hint" role="status"></span>
+        <span id="zraStatus" class="hint" role="status" style="white-space:pre-line"></span>
       </div>
       <div id="zraWrap" class="hidden" style="margin-top:8px">
         <label for="zraFilter" class="label">商談の絞り込み(顧客名・商談名)</label>
@@ -1695,7 +1695,7 @@
   /* ---------- Zoom Revenue Acceleratorの要約を、中継サーバー経由で取得 ---------- */
   // 中継サーバー(HubSpotと同じURL・合言葉)の /zoom/ に、商談の一覧と要約を頼む。送るのは、日付の範囲と商談IDだけ(発注書の内容は送らない)。
   // 読み取りだけ。Zoomの鍵は、中継サーバー側にだけある。ボタンを押したときだけ通信する
-  let zraItems = [], zraLoaded = false, zraAutoKey = '', zraAutoText = '', zraFindTimer = 0;
+  let zraItems = [], zraNote = '', zraLoaded = false, zraAutoKey = '', zraAutoText = '', zraFindTimer = 0;
   // 顧客名の比較用: 会社の種類・敬称・記号・空白を除いて、小文字にする(「株式会社○○」と「○○様」を同じに扱う)
   const zraNorm = (v) => String(v || '').normalize('NFKC').toLowerCase()
     .replace(/株式会社|有限会社|合同会社|\(株\)|\(有\)|様|御中/g, '')
@@ -1711,6 +1711,7 @@
     const z = d.zoom || (ae && ae.zoom);
     const code = z && typeof z === 'object' && z.code ? ' ' + z.code : '';
     const msg = z && typeof z === 'object' && typeof z.message === 'string' ? z.message.slice(0, 300) : '';
+    if (z && typeof z === 'object' && Number(z.code) === 5004) return ' [Zoomの解析待ち: この商談は、Zoom側の解析がまだ終わっていません。しばらく(数十分〜数時間)待つか、前日以前の商談で、お試しください]';
     if (!status && !msg) return '';
     return ` [Zoomの応答 HTTP ${status || '?'}${code}${msg ? ': ' + msg : '(本文なし)'}]`;
   }
@@ -1812,23 +1813,28 @@
     // Zoomの一覧は期間が長いと受け付けない場合があるため、30日ずつ3回に分けて取り、続きがあれば(next_page_token)たどる
     const now = Date.now();
     const all = new Map();
+    const perWindow = []; const fails = [];
     for (let w = 0; w < ZRA_WINDOWS; w++) {
       const to = new Date(now - w * 30 * 86400000); const from = new Date(now - (w + 1) * 30 * 86400000);
-      let token = '';
-      for (let pg = 0; pg < 5; pg++) {
+      let token = ''; let n = 0;
+      for (let pg = 0; pg < 10; pg++) {
         let data;
         try {
           data = await zraGet(`/conversations?from=${zraDate(from)}&to=${zraDate(to)}${token ? '&next_page_token=' + encodeURIComponent(token) : ''}`);
         } catch (e) {
           if (!all.size && w === 0 && pg === 0) throw e;   // 最初から失敗なら、そのまま案内する
-          data = null;                                       // 途中の失敗は、取れた分だけで続ける
+          fails.push(`${zraDate(from)}〜${zraDate(to)}の${pg + 1}ページ目: ${String(e.message).slice(0, 120)}`);
+          data = null;                                       // 途中の失敗は、取れた分だけで続ける(失敗は、画面に出す)
         }
         if (!data) break;
-        zraListOf(data).forEach(c => all.set(c.id, c));
+        const rows = zraListOf(data); n += rows.length;
+        rows.forEach(c => all.set(c.id, c));
         token = (data && typeof data.next_page_token === 'string') ? data.next_page_token : '';
         if (!token) break;
       }
+      perWindow.push(`${zraDate(from)}〜${zraDate(to)}: ${n}件`);
     }
+    zraNote = '期間ごとの件数 … ' + perWindow.join(' / ') + (fails.length ? '\n取得できなかった部分があります: ' + fails.join(' / ') : '');
     return [...all.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
   }
 
@@ -1854,7 +1860,7 @@
       zraRenderList();
       if (!$('zraSel').options.length) $('zraFilter').value = '';   // 合うものが無ければ、全部出す
       zraRenderList();
-      zraSay(`${zraItems.length}件の商談が見つかりました。選んで「この商談の要約を取り込む」を押してください。`);
+      zraSay(`${zraItems.length}件の商談が見つかりました。選んで「この商談の要約を取り込む」を押してください。\n${zraNote}`);
     } catch (e) {
       zraSay(e.message);
     } finally {
