@@ -111,8 +111,8 @@ function validateSearchBody(b) {
 /* ---------- Zoom Revenue Accelerator（要約の自動取得。読み取りだけ） ---------- */
 const ZOOM_API = 'https://api.zoom.us/v2';
 const ZOOM_TOKEN_URL = 'https://zoom.us/oauth/token';
-// 商談のID。Zoomのものは、/ . : などを含む場合がある。空白・制御文字・「..」は通さない(パスは、必ず encodeURIComponent で送る)
-const ZOOM_ID_RE = /^[\x21-\x7E]{6,200}$/;
+// 商談のID。Zoomのものは、/ . : などや、長いものを含む場合がある。空白・制御文字・「..」は通さない(パスは、必ず encodeURIComponent で送る)
+const ZOOM_ID_RE = /^[^\s\u0000-\u001F\u007F]{1,500}$/u;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 let cachedZoomToken = null;   // { value, expiresAt }
 
@@ -164,7 +164,11 @@ async function handleZoom(request, env, url, cors) {
     const m = url.pathname.match(/^\/zoom\/conversations\/([^/]+)$/);
     if (m) {
       const id = decodeURIComponent(m[1]);
-      if (!ZOOM_ID_RE.test(id) || id.includes('..')) return json({ error: 'IDの形式が正しくありません。' }, 400, cors);
+      if (!ZOOM_ID_RE.test(id) || id.includes('..')) {
+        // 何が悪いかが分かるように、長さと、使えない文字(コード)を添える。IDの中身は返さない
+        const bad = [...id].filter(c => /[\s\u0000-\u001F\u007F]/u.test(c)).slice(0, 5).map(c => 'U+' + c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0'));
+        return json({ error: `IDの形式が正しくありません(長さ ${id.length}${bad.length ? '、使えない文字 ' + bad.join(' ') : ''}${id.includes('..') ? '、「..」を含む' : ''})。` }, 400, cors);
+      }
       // Zoomの仕様: IDが「/」で始まる、または「//」を含むときは、二重にエンコードする
       let enc = encodeURIComponent(id);
       if (id.startsWith('/') || id.includes('//')) enc = encodeURIComponent(enc);
