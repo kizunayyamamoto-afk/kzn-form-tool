@@ -285,7 +285,7 @@
       <div id="zraWrap" class="hidden" style="margin-top:8px">
         <label for="zraFilter" class="label">商談の絞り込み(顧客名・商談名)</label>
         <input id="zraFilter" type="text" class="control" style="margin-top:4px" placeholder="入力すると、下の一覧が絞られます">
-        <label for="zraSel" class="label" style="margin-top:8px;display:block">商談(直近30日。新しい順)</label>
+        <label for="zraSel" class="label" style="margin-top:8px;display:block">商談(直近90日。新しい順)</label>
         <select id="zraSel" class="control control-sm" style="max-width:100%;margin-top:4px"></select>
         <button id="btnZraImport" type="button" class="btn btn-sm btn-primary" style="margin-top:8px">この商談の要約を取り込む</button>
       </div>
@@ -1763,6 +1763,8 @@
     if (!rows.length) zraSay(zraItems.length ? '絞り込みに合う商談がありません。' : '');
   }
 
+  const ZRA_WINDOWS = 3;   // 30日 × 3回 = 直近90日
+
   async function zraLoadList() {
     if (!hsReady()) {
       // 合言葉が空のとき: 設定欄を開き、合言葉の欄へ移動して、目立つ形で知らせる(何も起きないように見えないように)
@@ -1777,10 +1779,29 @@
     zraSay('Zoomの商談の一覧を取得しています…');
     $('btnZraList').disabled = true;
     try {
-      const to = new Date(); const from = new Date(to.getTime() - 30 * 86400000);
-      zraItems = zraListOf(await zraGet(`/conversations?from=${zraDate(from)}&to=${zraDate(to)}`));
+      // 直近90日。Zoomの一覧は期間が長いと受け付けない場合があるため、30日ずつ3回に分けて取り、続きがあれば(next_page_token)たどる
+      const now = Date.now();
+      const all = new Map();
+      for (let w = 0; w < ZRA_WINDOWS; w++) {
+        const to = new Date(now - w * 30 * 86400000); const from = new Date(now - (w + 1) * 30 * 86400000);
+        let token = '';
+        for (let pg = 0; pg < 5; pg++) {
+          let data;
+          try {
+            data = await zraGet(`/conversations?from=${zraDate(from)}&to=${zraDate(to)}${token ? '&next_page_token=' + encodeURIComponent(token) : ''}`);
+          } catch (e) {
+            if (!all.size && w === 0 && pg === 0) throw e;   // 最初から失敗なら、そのまま案内する
+            data = null;                                       // 途中の失敗は、取れた分だけで続ける
+          }
+          if (!data) break;
+          zraListOf(data).forEach(c => all.set(c.id, c));
+          token = (data && typeof data.next_page_token === 'string') ? data.next_page_token : '';
+          if (!token) break;
+        }
+      }
+      zraItems = [...all.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
       $('zraWrap').classList.toggle('hidden', !zraItems.length);
-      if (!zraItems.length) { zraSay('直近30日の商談が見つかりませんでした。'); return; }
+      if (!zraItems.length) { zraSay('直近90日の商談が見つかりませんでした。'); return; }
       $('zraFilter').value = $('client').value.trim();   // 顧客名が入っていれば、先に絞り込む
       zraRenderList();
       if (!$('zraSel').options.length) $('zraFilter').value = '';   // 合うものが無ければ、全部出す
